@@ -71,7 +71,7 @@ def compile_ram_block(out):
     command.extend([
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
         '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-        '-Wno-unnecessary-virtual-specifier', '-DRAM_BLOCK_VOLATILE_ONLY=1',
+        '-Wno-unnecessary-virtual-specifier', '-Wno-ossharedptr-misuse', '-DRAM_BLOCK_VOLATILE_ONLY=1',
         '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(ROOT / 'build/storage-abi/include'),
         '-iquote', str(source_dir),
     ])

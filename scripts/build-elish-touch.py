@@ -42,7 +42,8 @@ def main():
             command.append(arg)
     command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-c99-designator',
                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-                '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk'),
+                '-Wno-unnecessary-virtual-specifier', '-Wno-ossharedptr-misuse',
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'),
                 '-I', str(transport), '-I', str(OUT)]
     if os.environ.get('UNIXNU_ELISH_TOUCH_HID') == '1':
         command.append('-DELISH_TOUCH_HID=1')

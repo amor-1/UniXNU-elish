@@ -159,7 +159,8 @@ def compile_bridge(tree, source, out):
             command.append(arg)
     command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-                '-Wno-missing-designated-field-initializers', '-I', str(out), '-I', str(tree / '.cache/xnu-work/osfmk')]
+                '-Wno-missing-designated-field-initializers', '-Wno-ossharedptr-misuse',
+                '-I', str(out), '-I', str(tree / '.cache/xnu-work/osfmk')]
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, timeout=300)
     log = result.stdout + result.stderr
     (out / 'compile.log').write_bytes(log)

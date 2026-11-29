@@ -168,7 +168,7 @@ while index < len(arguments):
 command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
             '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
             '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-            '-Wno-missing-designated-field-initializers',
+            '-Wno-missing-designated-field-initializers', '-Wno-ossharedptr-misuse',
             '-I', str(record['directory']), '-I', str(ROOT / '.cache/xnu-work/osfmk'),
             '-I', str(OUT), '-I', str(BACKEND.parent)]
 result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE,

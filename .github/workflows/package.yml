@@ -36,8 +36,8 @@ jobs:
           submodules: recursive
       - uses: actions/checkout@v4
         with:
-          repository: crystalWinter666/uefi-elish
-          ref: f03839d31a3f07e9e4b032fcf850ac0dfb9961a0
+          repository: amor-1/uefi-elish
+          ref: 561c808783c9e8259a1c578cc5c9d408ee10956b
           path: uefi-elish
           submodules: recursive   # the firmware volume builds from the checkout's submodules
       - name: elish build support

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: amor-1/uefi-elish
-          ref: 561c808783c9e8259a1c578cc5c9d408ee10956b
+          ref: 40be1a497e783675b253449d6b5ca41ec2659967
           path: uefi-elish
           submodules: recursive   # the firmware volume builds from the checkout's submodules
       - name: elish build support

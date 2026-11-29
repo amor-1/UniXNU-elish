@@ -116,11 +116,18 @@ include_dirs = ["soc:dts"]
 # generated from; the bootloader needs the firmware tree, which is the phone's
 # own. Passing the small one produced an image that never reached the kernel."
 # The small tree remains the ADT input (device_tree.source above).
-# dtb/elish.dtb is FDT#1 of the stock vendor_boot_a.img dtb blob:
+# scripts/elish-firmware.dtb is FDT#1 of the stock vendor_boot_a.img dtb blob:
 # 540,195 bytes, model "Qualcomm Technologies, Inc. kona v2.1 SoC",
 # qcom,msm-id <0x164 0x20001>, 3,382 nodes; /chosen is present WITHOUT
 # linux,initrd-start/end so the ABL fills them in at boot.
-dtb = "dtb/elish.dtb"
+#
+# It lives under scripts/ because cmd_bootimg resolves this path against the
+# assembled build tree (out/<device>/<os>/<config>/tree/), not the device
+# repository, and the tree step only copies scripts/ out of the device
+# repository. The previous value "../device-tree/hardware.dtb" reached back out
+# of the tree into the work directory, where the payload step writes the small
+# hardware tree.
+dtb = "scripts/elish-firmware.dtb"
 
 [components]
 include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "GopFramebuffer", "XnuPrelink", "DarwinBoot", "AppleKeyStoreState", "QcomGeniSpi"]

@@ -14,9 +14,16 @@ on:
   workflow_dispatch:
     inputs:
       gib:
-        description: "Data 容器的逻辑容量（GiB，make-data-seed.py 限定 3..1024）"
+        # elish 目前没有持久化存储提供者（UFS 留到阶段 2），所以 Data 只能是 RAM 易失盘。
+        # NativeRamBlock 在 logical > 2 GiB 时走 isBig/SeedDisk 路径，而那条路径的写请求
+        # 在 store 未 attach 时直接返回 kIOReturnNotReady —— 见 drivers/RamBlock/NativeRamBlock.cpp
+        # 的 `if(isBig && !direct) { ... IOLockUnlock(gate); return kIOReturnNotReady; }`。
+        # 上游 device-records/dizi.toml 也记着同一条："Without a persistent store a seed above
+        # 2 GiB refuses writes (device is not ready)"。run58/run85（elish 唯一跑到 Hello/Home 的两次）
+        # 用的都是 1 GiB。所以默认 1，上限 2；>=3 只用于已有持久化 store 的设备。
+        description: "Data 容器的逻辑容量（GiB）。elish 无持久化 store，必须 <=2（默认 1）"
         type: string
-        default: "3"
+        default: "1"
       build:
         description: "写进 com.apple.migration LastSystemVersion 的 OS build"
         type: string
@@ -178,11 +185,42 @@ jobs:
 
       # 32 MiB APFS 卷 -> 拷 /private/var -> 写 Setup 偏好 -> packed_ramdisk.pack
       # -> seed-data-grow.py --gib N 撑到目标容量 -> 再 pack。产物是 DBRDISK1。
+      #
+      # make-data-seed.py 和 seed-data-grow.py 都把 --gib 硬编码成 >=3（上游默认面向有持久化
+      # store 的设备）。elish 没有 store，>=3 GiB 的 seed 写不进去，所以这里在 runner 上的
+      # 副本里把两处下限改成 1（不改仓库里的文件，只改 CI 工作副本），并断言确实改到了。
       - name: make the Data seed
         run: |
           set -euo pipefail
           mkdir -p out
+          # elish 没有持久化存储提供者：logical > 2 GiB 的 seed 在 NativeRamBlock 里走 isBig
+          # 分支，而该分支的写请求在 store 未 attach 时返回 kIOReturnNotReady，APFS 挂载
+          # 只读或直接失败。宁可在这里失败，也不要产出一个上机才发现不能写的 seed。
+          if [ "$GIB" -gt 2 ]; then
+            echo "::error::--gib $GIB is unusable on elish: there is no persistent store, and NativeRamBlock refuses writes to a seed above 2 GiB (isBig && !direct -> kIOReturnNotReady). Use --gib 1 or 2. run58/run85 booted elish to SpringBoard with a 1 GiB seed."
+            exit 1
+          fi
           python=$(command -v python3)
+          python3 - "$GIB" <<'PY'
+          import os, sys
+          from pathlib import Path
+          gib = int(sys.argv[1])
+          if gib < 1:
+              sys.exit(f'--gib {gib} is too small')
+          for path, old, new in [
+              ('UniXNU/scripts/make-data-seed.py',
+               'if not 3 <= args.gib <= 1024:',
+               f'if not 1 <= args.gib <= 1024:'),
+              ('UniXNU/scripts/seed-data-grow.py',
+               'if not 3 <= gib <= MAX_GIB:',
+               'if not 1 <= gib <= MAX_GIB:'),
+          ]:
+              text = Path(path).read_text()
+              if old not in text:
+                  sys.exit(f'{path}: the lower --gib bound changed upstream; re-check this workflow')
+              Path(path).write_text(text.replace(old, new))
+              print(f'{path}: lower --gib bound 3 -> 1')
+          PY
           sudo "$python" UniXNU/scripts/make-data-seed.py "$MOUNT" out/data.dbr \
             --gib "$GIB" --build "$BUILD" --skip-setup
           sudo chown -R "$(id -u):$(id -g)" out

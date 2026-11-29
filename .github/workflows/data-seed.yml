@@ -1,0 +1,251 @@
+name: data-seed
+
+# 生成 elish 的 iPadOS 17.7.11 (21H461) APFS Data seed（DBRDISK1 packed 格式）。
+#
+# 为什么必须在 macOS 上跑：
+#   - scripts/make-data-seed.py 用 `hdiutil create -fs APFS` 造卷、`hdiutil attach` 挂载拷
+#     /private/var、`packed_ramdisk.pack` 打包；
+#   - scripts/seed-data-grow.py 用 `diskutil apfs resizeContainer` 把容器撑到 --gib。
+#   hdiutil / diskutil 只有 macOS 有，Linux 上无法替代（这也是之前卡住的原因）。
+#
+# 本 workflow 与 package.yml 完全独立，不修改 package.yml。
+
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: "Data 容器的逻辑容量（GiB，make-data-seed.py 限定 3..1024）"
+        type: string
+        default: "3"
+      build:
+        description: "写进 com.apple.migration LastSystemVersion 的 OS build"
+        type: string
+        default: "21H461"
+      profile:
+        description: "OS profile 目录名（UniXNU/profiles/os 下）"
+        type: string
+        default: "ipados-17.7.11-21H461"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-seed-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seed:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      PROFILE: ${{ inputs.profile }}
+      BUILD: ${{ inputs.build }}
+      GIB: ${{ inputs.gib }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: e7bddb9a7eecdcf81f36da9fa38bd9d4d3f155c2
+          path: UniXNU
+          submodules: recursive   # drivers/DarwinBoot/Test/packed_ramdisk.py 在 submodule 里
+
+      - name: elish build support
+        run: git -C UniXNU apply ../device/patches/unixnu-build-support.patch
+
+      - name: tools
+        run: |
+          # ipsw 用于 AEA 密钥；本 profile 的 OS 成员是普通 UDIF（koly/LZFSE），不需要它，
+          # 但装上以保持与 package.yml 一致，并在需要时可用。
+          brew install blacktop/tap/ipsw
+          ok=1
+          for t in python3 hdiutil diskutil aea; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          python3 --version
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          for f in scripts/make-data-seed.py scripts/seed-data-grow.py drivers/DarwinBoot/Test/packed_ramdisk.py; do
+            [ -f "UniXNU/$f" ] || { echo "missing UniXNU/$f at the pinned revision"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+          df -h "$GITHUB_WORKSPACE"
+
+      # 只从 IPSW 里取出 OS 成员（5,157,406,069 字节，zip 内 stored 未压缩），
+      # 不下载整个 6.8 GB IPSW：用 UniXNU 自己的 HTTP range 读取器 + 并行预取，
+      # 避免把 runner 的磁盘撑爆。
+      - name: fetch the OS disk image from the IPSW
+        run: |
+          set -euo pipefail
+          python3 - "$PROFILE" <<'PY'
+          import contextlib, plistlib, sys, tomllib, zipfile
+          from pathlib import Path
+
+          sys.path.insert(0, 'UniXNU/scripts')
+          from unixnu.ipsw import RangeFile
+
+          profile = sys.argv[1]
+          cfg = tomllib.loads((Path('UniXNU/profiles/os') / profile / 'profile.toml').read_text())['ipsw']
+          print('ipsw url     ', cfg['url'])
+          print('ipsw identity', cfg['product'], cfg['version'], cfg['build'], cfg['device_class'])
+
+          out = Path('OS.dmg')
+          with RangeFile(cfg['url']) as stream:
+              archive = zipfile.ZipFile(stream)
+              manifest = plistlib.loads(archive.read('BuildManifest.plist'))
+              got = (manifest['ProductVersion'], manifest['ProductBuildVersion'])
+              assert got == (cfg['version'], cfg['build']), f'IPSW is {got}, profile wants {(cfg["version"], cfg["build"])}'
+              identity, = [item for item in manifest['BuildIdentities']
+                           if item['Info']['DeviceClass'] == cfg['device_class']
+                           and item['Info']['RestoreBehavior'] == 'Erase']
+              name = identity['Manifest']['OS']['Info']['Path']
+              info = archive.getinfo(name)
+              print(f'OS member    {name}  {info.file_size} bytes  zip compress_type {info.compress_type}')
+              with archive.open(name) as source:
+                  # ZipFile.open has consumed the local header, so tell() is the first compressed byte.
+                  window = (stream.prefetch(stream.tell(), info.compress_size, 64)
+                            if info.compress_type == 0 else contextlib.nullcontext(1))
+                  with window as workers, out.open('wb') as target:
+                      print('range workers', workers)
+                      done = 0
+                      while chunk := source.read(8 << 20):
+                          target.write(chunk)
+                          done += len(chunk)
+                          if done % (512 << 20) < (8 << 20):
+                              print(f'  {done >> 20} / {info.file_size >> 20} MiB', flush=True)
+          assert out.stat().st_size == info.file_size, f'short extraction: {out.stat().st_size} != {info.file_size}'
+          head = out.open('rb').read(16)
+          with out.open('rb') as handle:
+              handle.seek(-512, 2)
+              trailer = handle.read(4)
+          print('head', head.hex(), 'trailer', trailer)
+          assert head[:4] != b'\x1a\x3a\x25\x60', 'the OS member is AEA encrypted; this workflow expects UDIF'
+          assert trailer == b'koly', 'the OS member is not a UDIF disk image'
+          print('wrote', out, out.stat().st_size, 'bytes')
+          PY
+          ls -l OS.dmg
+          df -h "$GITHUB_WORKSPACE"
+
+      # make-data-seed.py 要求 os_mount 有 sbin/launchd 和 private/var。
+      # 先用 -mountpoint 挂；若挂到的不是系统卷，则退化为不带 -mountpoint 再按
+      # /sbin/launchd 找挂载点（与 scripts/build-boot-runtime.py 的 os_mount 同思路）。
+      - name: mount the OS volume
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/os-mount"
+          rm -rf "$mount"; mkdir -p "$mount"
+          if hdiutil attach -readonly -nobrowse -owners off -mountpoint "$mount" OS.dmg -plist > "$RUNNER_TEMP/attach.plist" 2> "$RUNNER_TEMP/attach.err"; then
+            echo "attached with -mountpoint"
+          else
+            echo 'attach with -mountpoint failed:'; cat "$RUNNER_TEMP/attach.err" || true
+          fi
+          if [ ! -f "$mount/sbin/launchd" ]; then
+            echo 'no sbin/launchd at the mountpoint; attaching without -mountpoint and locating the system volume'
+            hdiutil detach "$mount" -force >/dev/null 2>&1 || true
+            hdiutil attach -readonly -nobrowse -owners off OS.dmg -plist > "$RUNNER_TEMP/attach.plist"
+            mount=$(python3 - <<'PY'
+          import plistlib, subprocess
+          from pathlib import Path
+          info = plistlib.loads(subprocess.check_output(['hdiutil', 'info', '-plist']))
+          found = [entry['mount-point'] for image in info.get('images', [])
+                   for entry in image.get('system-entities', [])
+                   if entry.get('mount-point') and (Path(entry['mount-point']) / 'sbin/launchd').is_file()]
+          assert len(found) == 1, f'expected one mounted IPSW OS volume, found {found}'
+          print(found[0])
+          PY
+          )
+          fi
+          echo "MOUNT=$mount" >> "$GITHUB_ENV"
+          echo "mounted at $mount"
+          ls "$mount"
+          [ -f "$mount/sbin/launchd" ] || { echo 'not an IPSW OS volume: no sbin/launchd'; exit 1; }
+          [ -d "$mount/private/var" ] || { echo 'not an IPSW OS volume: no private/var'; exit 1; }
+          echo '--- the seed source: /private/var ---'
+          du -sh "$mount/private/var"
+          du -sh "$mount/private/var"/* 2>/dev/null | sort -h | tail -15 || true
+          echo '--- staged_system_apps (make-data-seed.py skips it) ---'
+          du -sh "$mount/private/var/staged_system_apps" 2>/dev/null || echo 'absent'
+          echo '--- existing Setup state (should be absent in a first-install IPSW) ---'
+          ls -d "$mount/private/var/db/.AppleSetupDone" 2>/dev/null || echo 'no db/.AppleSetupDone'
+          df -h "$GITHUB_WORKSPACE"
+
+      # 32 MiB APFS 卷 -> 拷 /private/var -> 写 Setup 偏好 -> packed_ramdisk.pack
+      # -> seed-data-grow.py --gib N 撑到目标容量 -> 再 pack。产物是 DBRDISK1。
+      - name: make the Data seed
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python=$(command -v python3)
+          sudo "$python" UniXNU/scripts/make-data-seed.py "$MOUNT" out/data.dbr \
+            --gib "$GIB" --build "$BUILD" --skip-setup
+          sudo chown -R "$(id -u):$(id -g)" out
+          ls -l out/
+
+      - name: verify the seed
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, importlib.util, json, os, struct, uuid
+          from pathlib import Path
+
+          spec = importlib.util.spec_from_file_location('packed_ramdisk', 'UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+
+          seed = Path('out/data.dbr')
+          blob = seed.read_bytes()
+          assert blob[:8] == b'DBRDISK1', f'bad magic {blob[:8]!r}'
+          magic, version, page, logical, count = struct.unpack_from('<8sIIQQ', blob)
+          metadata, header = module.inspect(seed)
+          logical_bytes, extents = module.regions(blob)
+          assert logical_bytes == logical
+          assert header[32:36] == b'NXSB', 'the seed does not start with an APFS container'
+          containers, volumes = set(), set()
+          for offset, data in extents:
+              for at in range(0, len(data), 4096):
+                  block = bytes(data[at:at + 4096])
+                  if block[32:36] == b'NXSB':
+                      containers.add(str(uuid.UUID(bytes=block[72:88])).upper())
+                  if block[32:36] == b'APSB':
+                      volumes.add(str(uuid.UUID(bytes=block[240:256])).upper())
+          assert len(volumes) == 1, f'expected exactly one APFS volume UUID, got {sorted(volumes)}'
+          report = dict(path=str(seed), format='DBRDISK1', magic=magic.decode(), version=version,
+                        page_bytes=page, extents=count, packed=True,
+                        encoded_bytes=metadata['encoded_bytes'], encoded_sha256=metadata['encoded_sha256'],
+                        logical_bytes=metadata['bytes'], logical_sha256=metadata['sha256'],
+                        apfs_container_uuid=sorted(containers), data_volume_uuid=sorted(volumes)[0],
+                        config_line=f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{sorted(volumes)[0]}"')
+          Path('out/data.dbr.json').write_text(json.dumps(report, indent=2) + '\n')
+          print(json.dumps(report, indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Data seed\n\n'
+                            f'- `out/data.dbr`: {metadata["encoded_bytes"]} bytes packed, logical {metadata["bytes"]} bytes\n'
+                            f'- encoded sha256 `{metadata["encoded_sha256"]}`\n'
+                            f'- logical sha256 `{metadata["sha256"]}`\n'
+                            f'- APFS container UUID `{", ".join(sorted(containers))}`\n'
+                            f'- **{report["config_line"]}**\n')
+          PY
+          cat out/data.dbr.json
+
+      - name: detach the OS volume
+        if: always()
+        run: |
+          if [ -n "${MOUNT:-}" ]; then hdiutil detach "$MOUNT" -force || true; fi
+          hdiutil info | sed -n '1,40p' || true
+
+      - name: seed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-seed-${{ inputs.build }}-${{ inputs.gib }}gib
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            out/data.dbr
+            out/data.dbr.json

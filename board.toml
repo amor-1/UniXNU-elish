@@ -156,6 +156,11 @@ kernel_args = [
   "armcpu-diagnostics=1",
   "-no_slto_panic",
   "ml-timeout-lock-panic-scale=40",
+  # Read-only UFS probe (ElishUfs.cpp:1031 runProbe): opens UFS, reads the seven
+  # kKnownReads blocks, compares CRC32 and panics with the outcome. The transport
+  # can only build NOP, READ CAPACITY(10) and READ(10), so it cannot write.
+  # Used to check the inherited UFSHCI state and whether kUserdataLba is right.
+  "elish-ufs-probe=1",
 ]
 
 [payload.adt]

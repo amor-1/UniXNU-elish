@@ -97,6 +97,11 @@ ENABLE_SECUREBOOT = "0"
 ELISH_MEMORY_MAP_PROBE = "FALSE"
 # Separate diagnostic images may stop after DarwinBoot exits boot services.
 ELISH_LOADER_PROBE = "FALSE"
+# Keeps the UFS SMMU routes across SEC. PlatformSec.c puts the stream IDs 0x4E0
+# and 0xE0 inside #if defined (ELISH_UFS_HANDOFF_PROBE); without it ArmSmmuDetach
+# retains only the six display streams, and XNU then panics at
+# "SMMU missing routes (bank mask)" with seen=0. elish.dsc defaults it to FALSE.
+ELISH_UFS_HANDOFF_PROBE = "TRUE"
 # DEBUG firmware captures logs in the Android ramoops console.
 ELISH_RAMOOPS_LOG = "TRUE"
 MEMORY_PROTECTION = "TRUE"

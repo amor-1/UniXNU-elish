@@ -66,13 +66,17 @@ constexpr uint32_t kInterruptStatus = 0x20;
 constexpr uint32_t kContext2 = 0x82000;
 constexpr uint32_t kContext3 = 0x83000;
 constexpr uint32_t kSmmuControl = 0x00230406;
-// sCR0.MemAttr[19:16] is firmware state and differs between boots on elish:
-// run35 DXE and run36 SEC read 0x00230406, run38 and run40 read 0x00270406, and
-// the 2026-12-01 XNU probe on this unit read 0x00250406. IHI 0062D.b §9.6.3 has
-// MTCFG (bit 20) clear in every observed value, so MemAttr does not override the
-// attributes the SMMU applies, and the difference cannot affect UFS DMA. Compare
-// with the field masked out instead of allowing one particular value.
-constexpr uint32_t kSmmuControlMask = 0xFFF0FFFF;
+// Only the bits that decide whether UFS DMA is faulted or bypassed are enforced:
+// CLIENTPD (0), GFRE (4), GFIE (5), USFCFG (10) and MTCFG (20) = 0x00100431.
+// Everything else
+// is firmware state that varies between boots on this SoC family. Measured sCR0
+// values: run35 DXE and run36 SEC 0x00230406, run38 and run40 0x00270406, this
+// unit 0x00250406, and an Adreno capture 0x002f0406. MemAttr[19:16] differs in
+// all of them and, with MTCFG clear, does not override the attributes the SMMU
+// applies. SMCFCFG (21) is left out because IHI 0062D.b §9.6.3 says it resets to
+// an UNKNOWN value; kits/ArmSmmu4K in this repository uses the same minimal set.
+constexpr uint32_t kSmmuControlMask = 0x00100431;
+constexpr uint32_t kSmmuControlWant = kSmmuControl & kSmmuControlMask;
 
 // Native 4 KiB LBA and CRC32 from the independent Android and run42 reads.
 constexpr struct {
@@ -417,8 +421,8 @@ bool Transport::expect32(uintptr_t base, uint32_t physicalBase, unsigned offset,
 const char *Transport::checkRoutes()
 {
     const uint32_t control = read32(smmu, 0);
-    if ((control & kSmmuControlMask) != (kSmmuControl & kSmmuControlMask)) {
-        mismatch = {kSmmuBase, control, kSmmuControl};
+    if ((control & kSmmuControlMask) != kSmmuControlWant) {
+        mismatch = {kSmmuBase, control, kSmmuControlWant};
         return "SMMU global control";
     }
     if (!expect32(smmu, kSmmuBase, 0x20, 0x4c017e57) ||

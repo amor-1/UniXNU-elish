@@ -66,9 +66,13 @@ constexpr uint32_t kInterruptStatus = 0x20;
 constexpr uint32_t kContext2 = 0x82000;
 constexpr uint32_t kContext3 = 0x83000;
 constexpr uint32_t kSmmuControl = 0x00230406;
-// Run36 SEC and run44 XNU differ from run40 by MemAttr[2] only.
-// IHI 0062D.b §9.6.3: MTCFG (bit 20) is clear in both states.
-constexpr uint32_t kSmmuControlVariable = 1U << 18;
+// sCR0.MemAttr[19:16] is firmware state and differs between boots on elish:
+// run35 DXE and run36 SEC read 0x00230406, run38 and run40 read 0x00270406, and
+// the 2026-12-01 XNU probe on this unit read 0x00250406. IHI 0062D.b §9.6.3 has
+// MTCFG (bit 20) clear in every observed value, so MemAttr does not override the
+// attributes the SMMU applies, and the difference cannot affect UFS DMA. Compare
+// with the field masked out instead of allowing one particular value.
+constexpr uint32_t kSmmuControlMask = 0xFFF0FFFF;
 
 // Native 4 KiB LBA and CRC32 from the independent Android and run42 reads.
 constexpr struct {
@@ -413,7 +417,7 @@ bool Transport::expect32(uintptr_t base, uint32_t physicalBase, unsigned offset,
 const char *Transport::checkRoutes()
 {
     const uint32_t control = read32(smmu, 0);
-    if ((control & ~kSmmuControlVariable) != kSmmuControl) {
+    if ((control & kSmmuControlMask) != (kSmmuControl & kSmmuControlMask)) {
         mismatch = {kSmmuBase, control, kSmmuControl};
         return "SMMU global control";
     }

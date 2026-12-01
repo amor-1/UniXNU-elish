@@ -78,15 +78,21 @@ constexpr uint32_t kSmmuControl = 0x00230406;
 constexpr uint32_t kSmmuControlMask = 0x00100431;
 constexpr uint32_t kSmmuControlWant = kSmmuControl & kSmmuControlMask;
 
-// Native 4 KiB LBA and CRC32 from the independent Android and run42 reads.
+// Native 4 KiB LBA and CRC32 measured on this unit with root ADB, reading
+// through Android's UFS driver. c71c0011 is the CRC32 of an all-zero block.
+//
+// The 2026-12-01 XNU probe reached LBA 1 with DMA allocated, OCS=0 and no new
+// SMMU faults, then stopped here because the previous values came from another
+// unit. Once userdata-root.img is written these entries become real content
+// checks; until then they verify that reads are consistent.
 constexpr struct {
     uint32_t lba;
     uint32_t crc;
 } kKnownReads[] = {
-    {1,       0xfa250023},
-    {kUserdataLba, 0xa37c5576},
-    {6619392, 0xe26a269b},
-    {6619396, 0xdf21f342},
+    {1,       0xd53e74eb},
+    {kUserdataLba, 0xc71c0011},
+    {6619392, 0xc71c0011},
+    {6619396, 0xc71c0011},
     {8103176, 0xc71c0011},
     {8103424, 0xc71c0011},
     {8909823, 0xc71c0011},
@@ -622,12 +628,15 @@ Transport::~Transport()
 
 const char *checkRootLayout(Transport &ufs)
 {
-    // Both capture CRCs pin the GPT geometry whose header and entries were
-    // validated on this device in run40. No external LBA enters the transport.
-    if (!ufs.read(1, 5) || crc32(ufs.data(), 5 * kBlockBytes) != 0x4f1522ce)
-        return "primary GPT differs from run40";
-    if (!ufs.read(kLastLba - 4, 5) || crc32(ufs.data(), 5 * kBlockBytes) != 0x294cad87)
-        return "backup GPT differs from run40";
+    // Both capture CRCs pin the partition geometry this installation was written
+    // against. Measured on this unit through TWRP with root, reading 5 blocks of
+    // 4096 bytes: primary LBA 1..5 = 3e161c48, backup LBA 61880315..61880319 =
+    // a156b488. The earlier values (4f1522ce / 294cad87) came from run40 on a
+    // unit whose userdata starts at LBA 6619136 rather than 2686976.
+    if (!ufs.read(1, 5) || crc32(ufs.data(), 5 * kBlockBytes) != 0x3e161c48)
+        return "primary GPT differs from this unit's capture";
+    if (!ufs.read(kLastLba - 4, 5) || crc32(ufs.data(), 5 * kBlockBytes) != 0xa156b488)
+        return "backup GPT differs from this unit's capture";
     if (!ufs.read(kUserdataLba, 1)) return "userdata manifest read";
     if (memcmp(ufs.data(), "SHNGROOT", 8) != 0) return "userdata has no SHNGROOT manifest";
     SHA256_CTX context;

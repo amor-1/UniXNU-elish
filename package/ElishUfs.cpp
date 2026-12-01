@@ -848,10 +848,16 @@ bool ElishUfsBlock::start(IOService *provider)
     auto interconnect = OSSharedPtr<OSString>(OSString::withCString(kIOPropertyPhysicalInterconnectTypeVirtual), OSNoRetain);
     auto device = OSSharedPtr<OSDictionary>(OSDictionary::withCapacity(1), OSNoRetain);
     auto medium = OSSharedPtr<OSString>(OSString::withCString(kIOPropertyMediumTypeSolidStateKey), OSNoRetain);
-    return protocol && location && interconnect && device && medium &&
+    // XNU finds the root by matching IOMedia on a "UUID" property equal to
+    // /chosen root-matching, which board.toml fills from root_match_volume_uuid.
+    // IOMedia inherits what its IOBlockStorageDevice provider publishes, so the
+    // APFS volume UUID has to be set here or waitForService() never matches.
+    auto uuid = OSSharedPtr<OSString>(OSString::withCString(window == &kOS ? kSystemUuid : kSystemOSUuid), OSNoRetain);
+    return protocol && location && interconnect && device && medium && uuid &&
            protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, location.get()) &&
            protocol->setObject(kIOPropertyPhysicalInterconnectTypeKey, interconnect.get()) &&
            device->setObject(kIOPropertyMediumTypeKey, medium.get()) &&
+           setProperty("UUID", uuid.get()) &&
            setProperty(kIOPropertyProtocolCharacteristicsKey, protocol.get()) &&
            setProperty(kIOPropertyDeviceCharacteristicsKey, device.get()) && IOBlockStorageDevice::start(provider);
 }

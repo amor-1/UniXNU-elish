@@ -127,7 +127,7 @@ jobs:
               for at in range(0, len(data), 4096):
                   block = data[at:at + 4096]
                   if block[32:36] == b"APSB":
-                      identities.add(str(uuid.UUID(bytes=block[240:256])).upper())
+                      identities.add(str(uuid.UUID(bytes=bytes(block[240:256]))).upper())
           if len(identities) != 1:
               raise SystemExit(f"expected one APFS volume UUID, found {sorted(identities)}")
           report = {

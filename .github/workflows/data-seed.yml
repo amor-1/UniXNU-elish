@@ -57,7 +57,7 @@ jobs:
           sw_vers
           python3 --version
           hdiutil help >/dev/null
-          diskutil help >/dev/null
+          diskutil list >/dev/null
           df -h "$GITHUB_WORKSPACE"
           test -n "$DATA_SEED_PASSPHRASE" || {
             echo "::error::Add the DATA_SEED_PASSPHRASE repository secret before running this workflow"

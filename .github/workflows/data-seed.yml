@@ -1,0 +1,163 @@
+name: elish iPadOS Data seed
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_gib:
+        description: APFS Data container size in GiB (3 is enough for the first userspace test)
+        required: true
+        default: "3"
+      skip_setup:
+        description: Mark iPadOS Setup Assistant as completed
+        type: boolean
+        default: true
+      core_ref:
+        description: UniXNU core revision or branch
+        required: true
+        default: fdf81eaa832ce5c850d3c53c698407aa722a4653
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      CORE_DIR: ${{ github.workspace }}/core
+      PYTHONUNBUFFERED: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+
+    steps:
+      - name: Check out the elish device repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.core_ref }}
+          path: core
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Prepare DarwinBoot packer
+        run: git -C "$CORE_DIR" submodule update --init --depth 1 drivers/DarwinBoot
+
+      - name: Check macOS tools and disk space
+        env:
+          DATA_SEED_PASSPHRASE: ${{ secrets.DATA_SEED_PASSPHRASE }}
+        run: |
+          sw_vers
+          python3 --version
+          hdiutil help >/dev/null
+          diskutil help >/dev/null
+          df -h "$GITHUB_WORKSPACE"
+          test -n "$DATA_SEED_PASSPHRASE" || {
+            echo "::error::Add the DATA_SEED_PASSPHRASE repository secret before running this workflow"
+            exit 1
+          }
+
+      - name: Extract the pinned iPadOS 17.7.11 OS image
+        id: ipsw
+        working-directory: core
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out/data-seed"
+          image=$(python3 ./unixnu ipsw fetch OS \
+            -D "$GITHUB_WORKSPACE" --os ipados-17.7.11-21H461 | tail -n 1)
+          test -f "$image" || { echo "::error::OS image was not extracted: $image"; exit 1; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "OS image: $image"
+
+      - name: Build the APFS Data seed
+        env:
+          OS_IMAGE: ${{ steps.ipsw.outputs.image }}
+          DATA_GIB: ${{ inputs.data_gib }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          seed="$GITHUB_WORKSPACE/out/data-seed/elish-data-${DATA_GIB}gib.dbr"
+          mount="$RUNNER_TEMP/elish-os-mount"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -noverify -mountpoint "$mount" -plist "$OS_IMAGE" \
+            > "$RUNNER_TEMP/elish-os-attach.plist"
+          attached=$(python3 - "$RUNNER_TEMP/elish-os-attach.plist" "$mount" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          info = plistlib.loads(Path(sys.argv[1]).read_bytes())
+          mounts = [entry for entry in info.get("system-entities", [])
+                    if entry.get("mount-point") == sys.argv[2] and entry.get("dev-entry")]
+          if len(mounts) != 1:
+              raise SystemExit(f"expected one mounted OS image entity, found {len(mounts)}")
+          print(mounts[0]["dev-entry"])
+          PY
+          )
+          trap 'hdiutil detach "$attached" -quiet || true' EXIT
+          test -f "$mount/sbin/launchd" || {
+            echo "::error::The extracted IPSW OS image did not mount as an iPadOS system volume"
+            exit 1
+          }
+          args=("$mount" "$seed" --gib "$DATA_GIB" --build 21H461)
+          if [ "$SKIP_SETUP" = true ]; then args+=(--skip-setup); fi
+          python3 "$CORE_DIR/scripts/make-data-seed.py" "${args[@]}"
+          test -s "$seed"
+          echo "seed=$seed" >> "$GITHUB_ENV"
+
+      - name: Record UUID and hashes
+        env:
+          CORE_DIR: ${{ env.CORE_DIR }}
+          DATA_GIB: ${{ inputs.data_gib }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          python3 - "$seed" "$GITHUB_WORKSPACE/out/data-seed/elish-data-seed.json" <<'PY'
+          import hashlib, json, sys, uuid
+          import os
+          from pathlib import Path
+          core = Path(os.environ["CORE_DIR"])
+          sys.path.insert(0, str(core / "drivers/DarwinBoot/Test"))
+          import packed_ramdisk
+          seed = Path(sys.argv[1])
+          identities = set()
+          for _, data in packed_ramdisk.regions(seed.read_bytes())[1]:
+              for at in range(0, len(data), 4096):
+                  block = data[at:at + 4096]
+                  if block[32:36] == b"APSB":
+                      identities.add(str(uuid.UUID(bytes=block[240:256])).upper())
+          if len(identities) != 1:
+              raise SystemExit(f"expected one APFS volume UUID, found {sorted(identities)}")
+          report = {
+              "seed": seed.name,
+              "sha256": hashlib.sha256(seed.read_bytes()).hexdigest(),
+              "bytes": seed.stat().st_size,
+              "data_gib": int(os.environ["DATA_GIB"]),
+              "build": "21H461",
+              "data_volume_uuid": next(iter(identities)),
+              "skip_setup": os.environ["SKIP_SETUP"] == "true",
+          }
+          Path(sys.argv[2]).write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+
+      - name: Encrypt the seed for artifact download
+        env:
+          DATA_SEED_PASSPHRASE: ${{ secrets.DATA_SEED_PASSPHRASE }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -pass env:DATA_SEED_PASSPHRASE \
+            -in "$seed" \
+            -out "$GITHUB_WORKSPACE/out/data-seed/$(basename "$seed").enc"
+          rm -f "$seed"
+          rm -rf "$CORE_DIR/.cache" "$CORE_DIR/out/ipsw"
+
+      - name: Upload encrypted seed and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: elish-data-seed-${{ inputs.data_gib }}gib-${{ github.run_id }}
+          path: out/data-seed/*
+          if-no-files-found: error
+          retention-days: 7

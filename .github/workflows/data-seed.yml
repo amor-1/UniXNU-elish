@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       data_gib:
-        description: APFS Data container size in GiB (3 is enough for the first userspace test)
+        description: APFS Data size in GiB (1 for the volatile Elish RAM driver)
         required: true
-        default: "3"
+        default: "1"
       skip_setup:
         description: Mark iPadOS Setup Assistant as completed
         type: boolean
-        default: true
+        default: false
       core_ref:
         description: UniXNU core revision or branch
         required: true
@@ -57,12 +57,32 @@ jobs:
           sw_vers
           python3 --version
           hdiutil help >/dev/null
-          diskutil help >/dev/null
+          diskutil list >/dev/null
           df -h "$GITHUB_WORKSPACE"
           test -n "$DATA_SEED_PASSPHRASE" || {
             echo "::error::Add the DATA_SEED_PASSPHRASE repository secret before running this workflow"
             exit 1
           }
+
+      - name: Allow a 1 GiB volatile Data container
+        run: |
+          python3 - "$CORE_DIR" <<'PY'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1]) / "scripts"
+          edits = {
+              "make-data-seed.py": [("3 <= args.gib", "1 <= args.gib"), ("3..1024", "1..1024")],
+              "seed-data-grow.py": [("3 <= gib", "1 <= gib"), ("3..{MAX_GIB}", "1..{MAX_GIB}")],
+          }
+          for filename, replacements in edits.items():
+              path = root / filename
+              source = path.read_text()
+              for before, after in replacements:
+                  if source.count(before) != 1:
+                      raise SystemExit(f"{filename}: unexpected size bounds")
+                  source = source.replace(before, after)
+              path.write_text(source)
+          PY
 
       - name: Extract the pinned iPadOS 17.7.11 OS image
         id: ipsw
@@ -122,12 +142,15 @@ jobs:
           sys.path.insert(0, str(core / "drivers/DarwinBoot/Test"))
           import packed_ramdisk
           seed = Path(sys.argv[1])
+          logical, extents = packed_ramdisk.regions(seed.read_bytes())
+          if logical != int(os.environ["DATA_GIB"]) * 1024**3:
+              raise SystemExit(f"unexpected logical Data size: {logical}")
           identities = set()
-          for _, data in packed_ramdisk.regions(seed.read_bytes())[1]:
+          for _, data in extents:
               for at in range(0, len(data), 4096):
                   block = data[at:at + 4096]
                   if block[32:36] == b"APSB":
-                      identities.add(str(uuid.UUID(bytes=block[240:256])).upper())
+                      identities.add(str(uuid.UUID(bytes=bytes(block[240:256]))).upper())
           if len(identities) != 1:
               raise SystemExit(f"expected one APFS volume UUID, found {sorted(identities)}")
           report = {

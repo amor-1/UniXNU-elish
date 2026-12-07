@@ -1,0 +1,95 @@
+name: elish Metal and Turnip iOS 17
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [elish-metal-ci]
+    paths: ['.github/workflows/elish-metal.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  graphics:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      CORE_PIN: f85b5a60a90847dd1d640ee787b54f6a79333969
+      METAL_PIN: 2ff4be9eabd2b1c1078f2d88e75e84d3d589a465
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch the pinned build sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --no-tags --depth=1 "$2" "$3"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch core https://github.com/UniXNU/UniXNU.git "$CORE_PIN"
+          cd core
+          git submodule update --init --depth 1 drivers/Adreno740 kits/AdrenoPM4
+          fetch drivers/AdrenoMetal https://github.com/xVanTuring/AdrenoMetal.git "$METAL_PIN"
+          read -r mesa_url mesa_pin < <(python3 -c 'import json; d=json.load(open("scripts/data/adreno-compiler-inputs.json"))["mesa"]; print(d["mirror"], d["commit"])')
+          read -r bridge_url bridge_pin < <(python3 -c 'import json; d=json.load(open("scripts/data/gpu-metal-vulkan-inputs.json"))["translator"]; print(d["repository"], d["commit"])')
+          mkdir -p .cache/gpu-reference
+          fetch .cache/mesa-work "$mesa_url" "$mesa_pin"
+          fetch .cache/gpu-reference/metal2vulkan "$bridge_url" "$bridge_pin"
+          while IFS= read -r patch; do
+            git -C .cache/mesa-work apply "$PWD/$patch"
+          done < <(python3 -c 'import json; print(*json.load(open("scripts/data/adreno-compiler-inputs.json"))["patches"], sep=chr(10))')
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          bridge = Path('scripts/build-adreno-metal-bridge.py')
+          patches = sorted(Path('drivers/AdrenoMetal/bridge/patches').glob('*.patch'))
+          assert [p.name[:4] for p in patches] == [f'{n:04}' for n in range(1, 22)]
+          source, count = re.subn(r"(?s)(PATCHES = .*? for name in )\[.*?\]\]", lambda m: m[1]+repr([p.name for p in patches])+']', bridge.read_text(), count=1)
+          assert count == 1
+          bridge.write_text(source)
+          plugin = Path('scripts/build-adreno-metal-plugin.py')
+          # The captured host replay is diagnostic. The frontend also builds without its optional header.
+          source = plugin.read_text()
+          replay = "subprocess.run(['python3', ROOT / 'scripts/gen-turnip-replay.py'], check=True)\n"
+          assert source.count(replay) == 1
+          plugin.write_text(source.replace(replay, ''))
+          PY
+      - name: Install build tools
+        shell: bash
+        working-directory: core
+        run: |
+          set -euxo pipefail
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install llvm bison glslang shaderc spirv-tools ninja pkgconf
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
+          python3 -m venv .cache/mesa-venv
+          .cache/mesa-venv/bin/python -m pip install -r scripts/requirements-adreno-compiler.txt
+      - name: Build signed owner addon for iPadOS 17
+        shell: bash
+        working-directory: core
+        run: |
+          set -euxo pipefail
+          python3 scripts/build-turnip-darwin.py --target ios
+          python3 scripts/build-adreno-metal-plugin.py
+          mkdir -p out/elish-metal
+          python3 scripts/make-gpu-addon.py --publish --clients iconservicesagent,Preferences out/elish-metal/gpu-addon-clients.bin
+          cp build/adreno-metal-plugin/trust.json out/elish-metal/
+          ( cd out/elish-metal && shasum -a 256 gpu-addon-clients.bin trust.json > SHA256SUMS )
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elish-metal-ios17-${{ github.run_id }}
+          path: |
+            core/out/elish-metal/
+            core/.cache/mesa-tu-ios-*.log
+            core/build/adreno-metal-bridge/build-ios.log
+          if-no-files-found: warn
+          retention-days: 7

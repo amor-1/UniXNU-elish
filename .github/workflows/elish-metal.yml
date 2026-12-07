@@ -34,7 +34,8 @@ jobs:
           }
           fetch core https://github.com/UniXNU/UniXNU.git "$CORE_PIN"
           cd core
-          git submodule update --init --depth 1 drivers/Adreno740 kits/AdrenoPM4
+          git submodule update --init --depth 1 drivers/Adreno740 kits/AdrenoPM4 drivers/GopFramebuffer
+          test -s drivers/GopFramebuffer/NativeGOPWire.h
           fetch drivers/AdrenoMetal https://github.com/xVanTuring/AdrenoMetal.git "$METAL_PIN"
           read -r mesa_url mesa_pin < <(python3 -c 'import json; d=json.load(open("scripts/data/adreno-compiler-inputs.json"))["mesa"]; print(d["mirror"], d["commit"])')
           read -r bridge_url bridge_pin < <(python3 -c 'import json; d=json.load(open("scripts/data/gpu-metal-vulkan-inputs.json"))["translator"]; print(d["repository"], d["commit"])')
